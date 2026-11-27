@@ -1,13 +1,14 @@
 # Staff Movement Register
 
 A web replacement for the office's paper movement register. Staff record when they step out
-(Time Out) and when they are back (Time In); the boss sees who is out right now, reviews
-entries, corrects mistakes with an audit trail, and prints or exports the register with the
+(Time Out) and when they are back (Time In); the boss sees who is out right now,
+corrects mistakes with an audit trail, and prints or exports the register with the
 same ten columns as the paper book:
 
 | Sl. No. | Date | Name of Staff Member | Time Out | Purpose / Place of Visit | Permission Granted By | Time In | Total Time Away (in minutes) | Within 1-Hour Limit (Y/N) | Remarks |
 
-Permission is still given verbally (v1). There are two roles: **staff** and **admin**.
+Staff ask for permission in the app; an admin approves or rejects it, and the Time Out starts on
+approval. There are two roles: **staff** and **admin**.
 
 ```
 movement-register/
@@ -103,16 +104,40 @@ curl "http://localhost:8787/__scheduled?cron=0+12+*+*+1-6"        # end-of-day c
   filters and the monthly report use IST calendar days.
 - **Derived columns.** Minutes away and Y/N are computed in SQL, never stored, so a corrected Time In
   fixes both. Minutes are whole minutes; exactly the limit (60) is `Y`.
+- **Who records what.** Staff only send requests (and can withdraw a pending one); they cannot record
+  their own Time In, edit or cancel an entry — the API refuses those to non-admins. The admin's approval
+  records the Time Out, and the admin records the Time In with **Mark returned**. Admins' own entries
+  work as before (direct Time Out, "I'm back").
+- **Permission requests.** Requests go to the admins; any active admin can approve or reject (with an
+  optional note). Approval creates the movement with Time Out = approval time and the deciding admin as
+  "Permission Granted By". Staff can withdraw a pending request. Admins get a pulsing badge, the count in
+  the tab title, a chime and (after "Enable alerts") a browser notification. Unanswered requests are
+  cancelled at the end-of-day run. Admins stepping out themselves record their Time Out directly.
+- **Staff home screen** follows `GET /api/me` → `state`: `IDLE` (form), `PENDING`, `OUT`, `RETURNED`
+  or `REJECTED`, polling every 15 s while pending or out. Requests carry an optional `category` and a
+  required expected return: a duration (counted from approval) or a clock time. `GET /api/me/today`
+  feeds the Today panel; `GET /api/me/places` the place suggestions.
+- **Undo.** An admin can void any entry with a reason (or their own within 5 minutes of Time Out).
+  Voided entries leave the register, export, print, counts and Sl. No., but stay in the audit trail and
+  under the Register's "Voided" filter.
+- **Mark returned.** On the dashboard the admin records the Time In; it defaults to now and can be
+  changed to the actual time if marked late (after Time Out, not in the future). Approving can likewise
+  take the actual Time Out (not before the request, not in the future). The audit trail records who did
+  it and whether the time was entered by hand.
+- **Installable app + push.** The site is a PWA (`web/public/manifest.webmanifest`, `web/public/sw.js`,
+  registered in production builds only). Devices that enable alerts are stored in `push_subscriptions`
+  and get Web Push (via `@pushforge/builder`) even when the app is closed: admins for new requests and
+  staff cancellations, staff for approved/rejected. Keys: `VAPID_PUBLIC_KEY` var + `VAPID_PRIVATE_KEY`
+  secret (private key as JWK JSON). On iPhone, push works only once added to the Home Screen (iOS 16.4+).
 - **One open movement per person**, enforced in the service and by a partial unique index.
 - **Admins** come only from `ADMIN_EMAILS`, checked on every request. The `role` column is kept in
   sync for display. Admin rows are created on first sign-in and are read-only on the Staff screen.
-- **Corrections** require a reason, write one audit row per changed field in the same D1 batch,
-  and send the entry back to `pending` review.
+- **Corrections** take an optional reason and write one audit row per changed field in the same D1 batch.
 - **Overdue check** (every 10 minutes, 08:30–18:20 IST, Mon–Sat): open entries older than
   time limit + grace get the remark `Exceeded time limit`, once.
 - **End-of-day close** (17:30 IST, Mon–Sat): entries still open that started before the office
   close time get `Time In not recorded`. Time In stays empty and the owner can no longer fill it in;
-  the entry appears in the review queue for the admin to correct. The same applies to an entry
+  the entry appears under the Register's **Missing Time In** filter for the admin to correct. The same applies to an entry
   left open from an earlier day.
 - **Office close time** in Settings sets the cut-off used by the end-of-day job. The job itself runs
   at the cron time in `api/wrangler.jsonc` (17:30 IST); change that too if the office closes later.

@@ -2,13 +2,17 @@ import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useExportRegister, useMovements, useStaffList } from '../../api/hooks.js'
 import { EmptyState, ErrorMessage, Loading, PageHeader } from '../../components/Feedback.jsx'
+import { AddEntryDrawer } from '../../components/AddEntryDrawer.jsx'
 import { MovementDrawer } from '../../components/MovementDrawer.jsx'
 import { Pagination } from '../../components/Pagination.jsx'
-import { purposeAndPlace, REVIEW_LABELS } from '../../lib/format.js'
+import { limitHeading, purposeAndPlace } from '../../lib/format.js'
 import { currentMonthIst, formatDate, formatDay, formatTime, monthBounds } from '../../lib/time.js'
 
 // The paper register's columns, in its exact order.
-const REGISTER_HEADINGS = [
+// Shares of the table width, in column order, Action last.
+const COLUMN_WIDTHS = ['4%', '7.5%', '13%', '7%', '22%', '13%', '7%', '6.5%', '6%', '8%', '6%']
+
+const registerHeadings = (limitMin) => [
   'Sl. No.',
   'Date',
   'Name of Staff Member',
@@ -17,11 +21,9 @@ const REGISTER_HEADINGS = [
   'Permission Granted By',
   'Time In',
   'Total Time Away (in minutes)',
-  'Within 1-Hour Limit (Y/N)',
+  limitHeading(limitMin),
   'Remarks'
 ]
-
-const REVIEW_ROW_TONES = { flagged: 'bg-rose-50/60', confirmed: '', pending: '' }
 
 function useRegisterFilters() {
   const [params, setParams] = useSearchParams()
@@ -31,7 +33,7 @@ function useRegisterFilters() {
     to: params.get('to') || defaults.to,
     staffId: params.get('staffId') || '',
     withinLimit: params.get('withinLimit') || '',
-    review: params.get('review') || '',
+    show: params.get('show') || '',
     page: Number(params.get('page')) || 1
   }
   const update = (changes) => {
@@ -71,42 +73,62 @@ function Filters({ filters, onChange }) {
         </select>
       </div>
       <div>
-        <label htmlFor="f-review" className="label">Review status</label>
-        <select id="f-review" className="input" value={filters.review} onChange={(e) => onChange({ review: e.target.value })}>
-          <option value="">All</option>
-          {Object.entries(REVIEW_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <label htmlFor="f-show" className="label">Show</label>
+        <select id="f-show" className="input" value={filters.show} onChange={(e) => onChange({ show: e.target.value })}>
+          <option value="">All entries</option>
+          <option value="missing">Missing Time In</option>
+          <option value="voided">Voided (not in register)</option>
         </select>
       </div>
     </form>
   )
 }
 
-function RegisterTable({ items, onOpen }) {
+function RegisterTable({ items, limitMin, onOpen }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-      <table className="table-base">
+      {/* From 1280px: fixed column shares so the table always fits; long text wraps. Narrower
+          screens (phones, tablets) keep sideways scrolling, as ten columns can't fit there. */}
+      <table className="table-base xl:table-fixed [&_td]:px-2 [&_td]:py-1.5 [&_th]:px-2 [&_td]:[overflow-wrap:anywhere]">
+        <colgroup className="max-xl:hidden">
+          {COLUMN_WIDTHS.map((width, i) => <col key={i} style={{ width }} />)}
+        </colgroup>
         <thead>
           {/* Long paper headings wrap so all ten columns fit on a laptop screen. */}
-          <tr>{REGISTER_HEADINGS.map((h) => <th key={h} scope="col" className="align-bottom whitespace-normal">{h}</th>)}</tr>
+          <tr>
+            {registerHeadings(limitMin).map((h) => <th key={h} scope="col" className="align-bottom whitespace-normal">{h}</th>)}
+            {/* Screen only: print and Excel come from the API's ten paper columns. Stays in view when the table scrolls sideways. */}
+            <th scope="col" className="sticky right-0 align-bottom">Action</th>
+          </tr>
         </thead>
         <tbody>
           {items.map((m) => (
-            <tr key={m.id} onClick={() => onOpen(m.id)} className={`cursor-pointer hover:bg-teal-50 ${REVIEW_ROW_TONES[m.review]}`}>
+            <tr key={m.id} onClick={() => onOpen(m.id)}
+              className={`cursor-pointer hover:bg-teal-50 ${m.voided ? 'text-slate-500 line-through' : ''}`}>
               <td>
+                {/* Voided entries have no place in the paper numbering. */}
                 <button type="button" className="font-semibold text-teal-800 underline" onClick={(e) => { e.stopPropagation(); onOpen(m.id) }}
-                  aria-label={`Open entry ${m.slNo}: ${m.staffName}, ${REVIEW_LABELS[m.review]}`}>
-                  {m.slNo}
+                  aria-label={`Open entry ${m.voided ? '(voided)' : m.slNo}: ${m.staffName}, ${m.voided ? 'Voided' : 'details'}`}>
+                  {m.voided ? '—' : m.slNo}
                 </button>
               </td>
               <td className="whitespace-nowrap">{formatDate(m.timeOut)}</td>
-              <td className="whitespace-nowrap">{m.staffName}</td>
+              <td className="max-xl:whitespace-nowrap">{m.staffName}</td>
               <td className="whitespace-nowrap">{formatTime(m.timeOut)}</td>
-              <td className="min-w-40">{purposeAndPlace(m)}</td>
-              <td className="whitespace-nowrap">{m.permissionByName}</td>
+              <td className="max-xl:min-w-40">{purposeAndPlace(m)}</td>
+              <td className="max-xl:whitespace-nowrap">{m.permissionByName}</td>
               <td className="whitespace-nowrap">{m.timeIn ? formatTime(m.timeIn) : ''}</td>
               <td className="text-right tabular-nums">{m.minutesAway ?? ''}</td>
               <td className={`text-center font-semibold ${m.withinLimit === 'N' ? 'text-rose-700' : ''}`}>{m.withinLimit ?? ''}</td>
-              <td className="min-w-36">{m.remarks}</td>
+              <td className="max-xl:min-w-36">{m.remarks}</td>
+              <td className="sticky right-0 bg-white">
+                {/* A voided entry can't be changed, so its panel is view-only. */}
+                <button type="button" className="btn-secondary px-3 py-1 no-underline xl:min-h-8"
+                  onClick={(e) => { e.stopPropagation(); onOpen(m.id, !m.voided) }}
+                  aria-label={`${m.voided ? 'View' : 'Edit'} entry for ${m.staffName} on ${formatDate(m.timeOut)}`}>
+                  {m.voided ? 'View' : 'Edit'}
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -117,22 +139,24 @@ function RegisterTable({ items, onOpen }) {
 
 export default function Register() {
   const [filters, setFilters] = useRegisterFilters()
-  const [openId, setOpenId] = useState(null)
+  const [opened, setOpened] = useState({ id: null, editing: false })
+  const [adding, setAdding] = useState(false)
   const exporter = useExportRegister()
   const { data, isPending, error, isFetching } = useMovements({
     from: filters.from,
     to: filters.to,
     staffId: filters.staffId,
     withinLimit: filters.withinLimit,
-    review: filters.review,
+    show: filters.show,
     page: filters.page
   })
-  const open = data?.items.find((m) => m.id === openId)
+  const open = data?.items.find((m) => m.id === opened.id)
 
   return (
     <div>
       <PageHeader title="Register">
         {isFetching && !isPending && <span className="self-center text-sm text-slate-500" role="status">Updating…</span>}
+        <button type="button" className="btn-primary" onClick={() => setAdding(true)}>Add entry</button>
         <button type="button" className="btn-secondary" disabled={exporter.isPending}
           onClick={() => exporter.mutate({ from: filters.from, to: filters.to })}>
           {exporter.isPending ? 'Exporting…' : 'Export to Excel'}
@@ -153,13 +177,14 @@ export default function Register() {
         <EmptyState title="No entries">Nothing matches these filters.</EmptyState>
       ) : (
         <>
-          <p className="mb-2 text-sm text-slate-600">{data.total} {data.total === 1 ? 'entry' : 'entries'} · flagged rows are tinted · select a row for details and corrections</p>
-          <RegisterTable items={data.items} onOpen={setOpenId} />
+          <p className="mb-2 text-sm text-slate-600">{data.total} {data.total === 1 ? 'entry' : 'entries'} · select a row for details, or Edit to correct it</p>
+          <RegisterTable items={data.items} limitMin={data.timeLimitMin} onOpen={(id, editing = false) => setOpened({ id, editing })} />
           <Pagination page={filters.page} pageSize={data.pageSize} total={data.total} onChange={(page) => setFilters({ page })} />
         </>
       )}
 
-      {open && <MovementDrawer movement={open} onClose={() => setOpenId(null)} />}
+      {adding && <AddEntryDrawer onClose={() => setAdding(false)} />}
+      {open && <MovementDrawer movement={open} startEditing={opened.editing} onClose={() => setOpened({ id: null, editing: false })} />}
     </div>
   )
 }

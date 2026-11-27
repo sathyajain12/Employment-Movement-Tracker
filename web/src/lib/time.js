@@ -29,6 +29,16 @@ export function formatTime(iso) {
   return `${pad(h12)}:${pad(minute)} ${hour < 12 ? 'AM' : 'PM'}`
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// 'Mon, 02 Nov 2026' (IST)
+export function formatLongDate(iso) {
+  const p = istParts(iso)
+  const weekday = WEEKDAYS[new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay()]
+  return `${weekday}, ${pad(p.day)} ${MONTHS[p.month - 1]} ${p.year}`
+}
+
 export function formatDateTime(iso) {
   return iso ? `${formatDate(iso)} ${formatTime(iso)}` : ''
 }
@@ -57,6 +67,24 @@ export function monthBounds(month) {
 
 export function minutesSince(iso, now) {
   return Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60000))
+}
+
+// '24 min' under an hour, otherwise '1h 05m'.
+export function formatDuration(minutes) {
+  if (minutes === null || minutes === undefined) return '—'
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`
+}
+
+// 'just now', '2 min ago', '1h 05m ago'
+export function formatRelative(iso, now) {
+  const minutes = minutesSince(iso, now)
+  return minutes < 1 ? 'just now' : `${formatDuration(minutes)} ago`
+}
+
+// An IST clock time today ('HH:MM' from <input type="time">) -> ISO UTC.
+export function istClockToIso(hhmm, now = Date.now()) {
+  return fromIstInput(`${todayIst(now)}T${hhmm}`)
 }
 
 // ISO UTC -> value for <input type="datetime-local">, in IST.

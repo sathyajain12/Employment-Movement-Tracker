@@ -57,7 +57,6 @@ export function createReportService({ movementRepo, settingsService }) {
           outings: row.outings,
           totalMinutes: row.total_minutes,
           overLimit: row.over_limit,
-          flagged: row.flagged,
           noTimeIn: row.no_time_in
         }))
       }

@@ -5,6 +5,8 @@ import { notify as defaultNotify } from '../lib/notify.js'
 export const REMARK_EXCEEDED = 'Exceeded time limit'
 export const REMARK_NOT_RECORDED = 'Time In not recorded'
 export const REASON_ADMIN_RETURN = 'Marked returned by admin'
+export const REASON_ACTUAL_TIME_IN = 'Marked returned by admin with the actual Time In'
+export const ADDED_BY_ADMIN = 'Added by admin'
 export const REASON_SELF_CANCEL = 'Cancelled by the staff member'
 
 // How long after Time Out the owner may cancel a mistaken entry themselves.
@@ -74,8 +76,6 @@ export function toMovementDto(row) {
     timeIn: row.time_in,
     minutesAway: row.minutes_away,
     withinLimit: row.within_limit,
-    review: row.review,
-    reviewedAt: row.reviewed_at,
     remarks: row.remarks,
     closedAtEndOfDay: hasRemark(row.remarks, REMARK_NOT_RECORDED),
     voided: Boolean(row.voided_at),
@@ -210,8 +210,8 @@ export function createMovementService({ movementRepo, staffRepo, auditRepo, sett
     async editDetails(user, id, { purpose, place }) {
       const limit = await limitMin()
       const row = await findOwned(user, id, limit)
-      if (row.time_in || row.review !== 'pending') {
-        throw conflict('NOT_EDITABLE', 'Details can only be changed while you are still out and the entry is unreviewed.')
+      if (row.time_in) {
+        throw conflict('NOT_EDITABLE', 'Details can only be changed while you are still out.')
       }
       const changed = await movementRepo.updateDetailsWhileOpen(id, { purpose, place: place ?? null }, now())
       if (changed === 0) throw conflict('NOT_EDITABLE', 'This entry can no longer be edited.')
@@ -249,16 +249,15 @@ export function createMovementService({ movementRepo, staffRepo, auditRepo, sett
       return { outings: row.outings, returned: row.returned, overLimit: row.over_limit }
     },
 
-    // review: 'voided' lists only voided entries; any other value filters live entries.
-    async search({ from, to, staffId, review, withinLimit, queue, page }) {
+    // show: 'voided' lists only voided entries; 'missing' only entries waiting for a Time In correction.
+    async search({ from, to, staffId, show, withinLimit, page }) {
       const limit = await limitMin()
       const range = {}
       if (from) range.start = istDayStartUtc(from)
       if (to) range.end = istRangeToUtc(to, to).end
-      const voided = review === 'voided'
 
       const { rows, total } = await movementRepo.search(
-        { ...range, staffId, review: voided ? undefined : review, voided, withinLimit, queue },
+        { ...range, staffId, voided: show === 'voided', missing: show === 'missing', withinLimit },
         {
           limitMin: limit,
           limit: SEARCH_PAGE_SIZE,
@@ -270,33 +269,7 @@ export function createMovementService({ movementRepo, staffRepo, auditRepo, sett
       return { items: rows.map(toMovementDto), page, pageSize: SEARCH_PAGE_SIZE, total, timeLimitMin: limit }
     },
 
-    async review(admin, id, { review, remark }) {
-      const limit = await limitMin()
-      const row = await findLiveOrThrow(id, limit)
-      if (review === 'confirmed' && !row.time_in) {
-        throw unprocessable('NO_TIME_IN', 'Correct the Time In before confirming this entry.')
-      }
-      await movementRepo.update(id, {
-        review,
-        reviewed_at: now(),
-        remarks: remark ? appendRemark(row.remarks, remark) : row.remarks
-      })
-      return toMovementDto(await movementRepo.findById(id, limit))
-    },
-
-    async bulkReview(admin, ids, review) {
-      const limit = await limitMin()
-      const unique = [...new Set(ids)]
-      const rows = await Promise.all(unique.map((id) => findLiveOrThrow(id, limit)))
-      if (review === 'confirmed' && rows.some((row) => !row.time_in)) {
-        throw unprocessable('NO_TIME_IN', 'Some selected entries have no Time In. Correct them before confirming.')
-      }
-      const at = now()
-      await movementRepo.updateMany(unique.map((id) => ({ id, fields: { review, reviewed_at: at } })))
-      return { updated: unique.length }
-    },
-
-    // Writes one audit row per changed field, atomically with the change, and sends the entry back for review.
+    // Writes one audit row per changed field, atomically with the change.
     async correct(admin, id, input) {
       const limit = await limitMin()
       const row = await findLiveOrThrow(id, limit)
@@ -332,34 +305,66 @@ export function createMovementService({ movementRepo, staffRepo, auditRepo, sett
         field: column,
         oldValue: previous[column] ?? row[column] ?? null,
         newValue: display[column] ?? null,
-        reason: input.reason,
+        reason: input.reason ?? null,
         changedBy: admin.id,
         changedAt: at
       }))
 
       await movementRepo.updateWithAudit(
         id,
-        { ...changes, review: 'pending', reviewed_at: null, updated_at: at },
+        { ...changes, updated_at: at },
         auditRows
       )
       return toMovementDto(await movementRepo.findById(id, limit))
     },
 
+    // An admin records an outing that never went through the app (past or still going on).
+    // Without a Time In the person shows as out, so they must not already have an open entry.
+    async addEntry(admin, { staffId, timeOut, timeIn, purpose, place, permissionBy, remarks, reason }) {
+      const limit = await limitMin()
+      const staff = await staffRepo.findById(staffId)
+      if (!staff || !staff.active) throw unprocessable('INVALID_STAFF', 'Choose an active staff member.')
+      await assertActiveApprover(permissionBy)
+      const at = now()
+      if (timeOut > at || (timeIn && timeIn > at)) throw unprocessable('FUTURE_TIME', 'Times cannot be in the future.')
+      if (timeIn && timeIn <= timeOut) throw unprocessable('INVALID_TIME_ORDER', 'Time In must be after Time Out.')
+
+      let row
+      try {
+        row = await movementRepo.create({
+          staffId, timeOut, purpose, place: place ?? null, permissionBy, timeIn: timeIn ?? null, remarks: remarks ?? null
+        }, limit)
+      } catch (err) {
+        if (err instanceof UniqueViolation) {
+          throw conflict('ALREADY_OUT', `${staff.name} already has an open entry. Record its Time In first, or add this one with a Time In.`)
+        }
+        throw err
+      }
+      await movementRepo.addAudit({
+        movementId: row.id, field: 'created', oldValue: null, newValue: ADDED_BY_ADMIN,
+        reason: reason ?? null, changedBy: admin.id, changedAt: at
+      })
+      return toMovementDto(await movementRepo.findById(row.id, limit))
+    },
+
     // For someone who forgot to tap "I'm back": Time In is now, and the audit trail says who set it.
-    async adminReturn(admin, id) {
+    // timeIn is the actual time, when the admin marks the return late; otherwise it is now.
+    async adminReturn(admin, id, { timeIn: actual } = {}) {
       const limit = await limitMin()
       const row = await findLiveOrThrow(id, limit)
       if (row.time_in) throw conflict('ALREADY_RETURNED', 'Time In is already recorded for this entry.')
       const at = now()
-      if (!ownerCanReturn(row, at)) {
+      if (!actual && !ownerCanReturn(row, at)) {
         throw conflict('CLOSED_AT_END_OF_DAY',
           'This entry is from an earlier day or was closed at end of day. Use a correction to set the actual Time In.')
       }
-      if (at <= row.time_out) throw unprocessable('INVALID_TIME_ORDER', 'Time In must be after Time Out.')
+      const timeIn = actual ?? at
+      if (timeIn > at) throw unprocessable('FUTURE_TIME', 'Time In cannot be in the future.')
+      if (timeIn <= row.time_out) throw unprocessable('INVALID_TIME_ORDER', 'Time In must be after Time Out.')
 
-      await movementRepo.updateWithAudit(id, { time_in: at, updated_at: at }, [{
-        movementId: id, field: 'time_in', oldValue: null, newValue: at,
-        reason: REASON_ADMIN_RETURN, changedBy: admin.id, changedAt: at
+      await movementRepo.updateWithAudit(id, { time_in: timeIn, updated_at: at }, [{
+        movementId: id, field: 'time_in', oldValue: null, newValue: timeIn,
+        reason: actual ? REASON_ACTUAL_TIME_IN : REASON_ADMIN_RETURN, changedBy: admin.id, changedAt: at
       }])
       return toMovementDto(await movementRepo.findById(id, limit))
     },
@@ -425,7 +430,6 @@ export function createMovementService({ movementRepo, staffRepo, auditRepo, sett
         overdueAfterMin: settings.timeLimitMin + settings.graceMin
       })
       return {
-        pendingReview: row.pending_review,
         outNow: row.out_now,
         overdueNow: row.overdue_now,
         pendingRequests: row.pending_requests,
@@ -453,7 +457,7 @@ export function createMovementService({ movementRepo, staffRepo, auditRepo, sett
     },
 
     // Cron: everything still open that started before today's office close gets a remark.
-    // time_in stays NULL; the admin resolves these from the review queue.
+    // time_in stays NULL; the admin corrects them from the Register's Missing Time In filter.
     async closeEndOfDay() {
       const settings = await settingsService.get()
       const at = now()

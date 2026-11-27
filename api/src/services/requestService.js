@@ -4,6 +4,8 @@ import { notify as defaultNotify } from '../lib/notify.js'
 import { assertApprover, categoryFields, resolveExpectedReturn, toMovementDto } from './movementService.js'
 import { activeAdminsInOrder } from './staffService.js'
 
+export const REASON_ACTUAL_TIME_OUT = 'Actual Time Out entered by admin when approving'
+
 // A rejection stays on the staff member's screen for this long, so they see the answer.
 const SHOW_REJECTION_MIN = 60
 
@@ -115,17 +117,23 @@ export function createRequestService({ requestRepo, movementRepo, staffRepo, set
       return (await requestRepo.listPending()).map(toRequestDto)
     },
 
-    // Any active admin may approve, not only the one asked. Time Out is the moment of approval.
-    async approve(admin, id) {
+    // Any active admin may approve, not only the one asked. Time Out is the moment of approval,
+    // unless the admin approves late and enters when the person actually left.
+    async approve(admin, id, { timeOut: actual } = {}) {
       const request = await findPending(id)
       const at = now()
+      const timeOut = actual ?? at
+      if (timeOut > at) throw unprocessable('FUTURE_TIME', 'Time Out cannot be in the future.')
+      if (timeOut < request.created_at) {
+        throw unprocessable('INVALID_TIME_ORDER', 'Time Out cannot be before the request was sent.')
+      }
       // "30 min" means 30 minutes from leaving; a clock time ("back by 3 PM") stays as asked.
       const expectedReturnAt = request.expected_minutes
-        ? toIso(Date.parse(at) + request.expected_minutes * 60000)
+        ? toIso(Date.parse(timeOut) + request.expected_minutes * 60000)
         : request.expected_return_at
       let changed
       try {
-        changed = await requestRepo.approve(id, { decidedBy: admin.id, at, expectedReturnAt })
+        changed = await requestRepo.approve(id, { decidedBy: admin.id, at, timeOut, expectedReturnAt, timeOutReason: REASON_ACTUAL_TIME_OUT })
       } catch (err) {
         if (err instanceof UniqueViolation) {
           throw conflict('ALREADY_OUT', 'This person already has an open movement.')
@@ -133,6 +141,7 @@ export function createRequestService({ requestRepo, movementRepo, staffRepo, set
         throw err
       }
       if (changed === 0) throw conflict('REQUEST_DECIDED', 'This request has already been answered.')
+      await notify({ type: 'request_decided', requestIds: [id] })
       return toRequestDto(await requestRepo.findById(id))
     },
 
@@ -140,6 +149,7 @@ export function createRequestService({ requestRepo, movementRepo, staffRepo, set
       await findPending(id)
       const changed = await requestRepo.close(id, { status: 'rejected', decidedBy: admin.id, at: now(), note: note ?? null })
       if (changed === 0) throw conflict('REQUEST_DECIDED', 'This request has already been answered.')
+      await notify({ type: 'request_decided', requestIds: [id] })
       return toRequestDto(await requestRepo.findById(id))
     },
 

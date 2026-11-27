@@ -3,7 +3,8 @@ import { runUnique } from './sql.js'
 const SELECT = `SELECT r.id, r.staff_id, s.name AS staff_name, r.purpose, r.place,
     r.requested_from, a.name AS requested_from_name, r.status,
     r.decided_by, d.name AS decided_by_name, r.decided_at, r.decision_note,
-    r.movement_id, r.created_at, r.category, r.category_other, r.expected_return_at, r.expected_minutes
+    r.movement_id, r.created_at, r.category, r.category_other, r.expected_return_at, r.expected_minutes,
+    (SELECT m.time_out FROM movements m WHERE m.id = r.movement_id) AS time_out
   FROM permission_requests r
   JOIN staff s ON s.id = r.staff_id
   JOIN staff a ON a.id = r.requested_from
@@ -31,14 +32,10 @@ export function createRequestRepo(db) {
       return results
     },
 
-    // When an admin last changed something about this person's requests or entries
-    // (approved, rejected, reviewed), for the "new on My history" dot.
+    // When an admin last answered one of this person's requests, for the "new on My history" dot.
     async lastStatusChange(staffId) {
-      const row = await db.prepare(`SELECT MAX(changed) AS at FROM (
-            SELECT MAX(decided_at) AS changed FROM permission_requests
-              WHERE staff_id = ?1 AND status IN ('approved', 'rejected')
-            UNION ALL
-            SELECT MAX(reviewed_at) FROM movements WHERE staff_id = ?1)`)
+      const row = await db.prepare(`SELECT MAX(decided_at) AS at FROM permission_requests
+            WHERE staff_id = ?1 AND status IN ('approved', 'rejected')`)
         .bind(staffId)
         .first()
       return row?.at ?? null
@@ -60,17 +57,27 @@ export function createRequestRepo(db) {
 
     // Approving creates the movement in the same batch. The status guard means only one admin
     // can win; a second approval changes nothing and creates nothing. Returns rows changed.
-    async approve(id, { decidedBy, at, expectedReturnAt }) {
+    // timeOut differs from the approval time (at) when the admin enters the actual time; that
+    // is then recorded in the movement's audit trail, in the same batch.
+    async approve(id, { decidedBy, at, timeOut = at, expectedReturnAt, timeOutReason }) {
       const [decided] = await runUnique(() => db.batch([
         db.prepare(`UPDATE permission_requests SET status = 'approved', decided_by = ?2, decided_at = ?3
                     WHERE id = ?1 AND status = 'pending'`).bind(id, decidedBy, at),
         db.prepare(`INSERT INTO movements (staff_id, time_out, purpose, place, permission_by, category, category_other, expected_return_at)
                     SELECT staff_id, ?2, purpose, place, ?3, category, category_other, ?4 FROM permission_requests
-                    WHERE id = ?1 AND status = 'approved' AND movement_id IS NULL`).bind(id, at, decidedBy, expectedReturnAt),
+                    WHERE id = ?1 AND status = 'approved' AND movement_id IS NULL`).bind(id, timeOut, decidedBy, expectedReturnAt),
         db.prepare(`UPDATE permission_requests SET movement_id = (
                       SELECT m.id FROM movements m
                       WHERE m.staff_id = permission_requests.staff_id AND m.time_in IS NULL AND m.voided_at IS NULL)
-                    WHERE id = ?1 AND status = 'approved' AND movement_id IS NULL`).bind(id)
+                    WHERE id = ?1 AND status = 'approved' AND movement_id IS NULL`).bind(id),
+        ...(timeOut === at ? [] : [
+          db.prepare(`INSERT INTO movement_audit (movement_id, field, old_value, new_value, reason, changed_by, changed_at)
+                      SELECT movement_id, 'time_out', ?2, ?3, ?4, ?5, ?2 FROM permission_requests
+                      WHERE id = ?1 AND status = 'approved' AND decided_by = ?5 AND decided_at = ?2 AND movement_id IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM movement_audit a
+                                        WHERE a.movement_id = permission_requests.movement_id AND a.field = 'time_out')`)
+            .bind(id, at, timeOut, timeOutReason, decidedBy)
+        ])
       ]))
       return decided.meta.changes
     },

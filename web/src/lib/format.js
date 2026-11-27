@@ -11,19 +11,25 @@ export const LOGIN_ERRORS = {
   not_configured: 'Google sign-in is not set up on the server yet. Ask the administrator.'
 }
 
-export const REVIEW_LABELS = {
-  pending: 'Pending',
-  confirmed: 'Confirmed',
-  flagged: 'Flagged'
-}
-
 export const AUDIT_FIELD_LABELS = {
   time_out: 'Time Out',
   time_in: 'Time In',
   purpose: 'Purpose',
   place: 'Place',
   permission_by: 'Permission granted by',
-  remarks: 'Remarks'
+  remarks: 'Remarks',
+  voided: 'Entry',
+  created: 'Entry'
+}
+
+// The paper book says "1-Hour"; keep that wording unless the limit has been changed.
+export function limitHeading(limitMin) {
+  return limitMin === 60 ? 'Within 1-Hour Limit (Y/N)' : `Within ${limitMin}-Minute Limit (Y/N)`
+}
+
+// "Other" shows what the person typed for it.
+export function categoryLabel(item) {
+  return item.category === 'Other' && item.categoryOther ? item.categoryOther : item.category
 }
 
 export function purposeAndPlace(movement) {

@@ -65,13 +65,13 @@ export function fakeMovementRepo(staffRepo) {
       const row = rows.find((r) => r.staff_id === staffId && !r.time_in && !r.voided_at)
       return row ? derive(row, limitMin) : null
     },
-    async create({ staffId, timeOut, purpose, place, permissionBy }, limitMin) {
-      if (rows.some((r) => r.staff_id === staffId && !r.time_in && !r.voided_at)) {
+    async create({ staffId, timeOut, purpose, place, permissionBy, timeIn = null, remarks = null }, limitMin) {
+      if (!timeIn && rows.some((r) => r.staff_id === staffId && !r.time_in && !r.voided_at)) {
         throw new UniqueViolation('UNIQUE constraint failed: movements.staff_id')
       }
       const row = {
         id: nextId++, staff_id: staffId, time_out: timeOut, purpose, place, permission_by: permissionBy,
-        time_in: null, review: 'pending', reviewed_at: null, remarks: null, updated_at: null,
+        time_in: timeIn, remarks, updated_at: null,
         voided_at: null, voided_by: null, void_reason: null
       }
       rows.push(row)
@@ -84,13 +84,13 @@ export function fakeMovementRepo(staffRepo) {
       return 1
     },
     async updateDetailsWhileOpen(id, { purpose, place }, updatedAt) {
-      const row = rows.find((r) => r.id === id && !r.time_in && r.review === 'pending')
+      const row = rows.find((r) => r.id === id && !r.time_in)
       if (!row) return 0
       Object.assign(row, { purpose, place, updated_at: updatedAt })
       return 1
     },
-    update: async (id, fields) => { apply(id, fields) },
     updateMany: async (changes) => { changes.forEach(({ id, fields }) => apply(id, fields)) },
+    async addAudit(row) { audit.push(row) },
     async updateWithAudit(id, fields, auditRows) {
       apply(id, fields)
       audit.push(...auditRows)

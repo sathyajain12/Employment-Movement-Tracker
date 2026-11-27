@@ -18,8 +18,9 @@
   }
 }
 
+/* min-h-11 keeps every button a 44px tap target. */
 @utility btn {
-  @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60;
+  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60;
 }
 @utility btn-primary {
   @apply btn bg-teal-700 text-white hover:bg-teal-800;
@@ -34,13 +35,34 @@
   @apply w-full rounded-xl py-4 text-lg;
 }
 @utility input {
-  @apply block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/30 focus:outline-none sm:text-sm;
+  @apply block min-h-11 w-full rounded-lg border border-slate-400 bg-white px-3 py-2 text-base text-slate-900 shadow-sm placeholder:text-slate-500 focus:border-teal-700 focus:ring-2 focus:ring-teal-700/40 focus:outline-none sm:text-sm;
 }
 @utility label {
   @apply mb-1 block text-sm font-medium text-slate-700;
 }
 @utility card {
   @apply rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6;
+}
+
+/* Motion is limited to short fades and colour changes. A list item that leaves fades out
+   and its row closes (wrap its content in one child; see usePresence). */
+@utility collapsible {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 200ms ease-in, opacity 200ms ease-in;
+}
+@utility collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
 
 @media print {

@@ -51,23 +51,19 @@ movements.get('/cancelled-today', requireAdmin, async (c) => {
   return c.json({ items: await c.get('services').movements.cancelledToday() })
 })
 
-movements.patch(`${ID}/admin-return`, requireAdmin, validate('param', schemas.idParam), async (c) => {
+movements.patch(`${ID}/admin-return`, requireAdmin, validate('param', schemas.idParam), validate('json', schemas.adminReturn), async (c) => {
   const { id } = c.req.valid('param')
-  return c.json(await c.get('services').movements.adminReturn(c.get('user'), id))
+  return c.json(await c.get('services').movements.adminReturn(c.get('user'), id, c.req.valid('json')))
 })
 
 movements.get('/', requireAdmin, validate('query', schemas.movementsQuery), async (c) => {
   return c.json(await c.get('services').movements.search(c.req.valid('query')))
 })
 
-movements.post('/review/bulk', requireAdmin, validate('json', schemas.bulkReview), async (c) => {
-  const { ids, review } = c.req.valid('json')
-  return c.json(await c.get('services').movements.bulkReview(c.get('user'), ids, review))
-})
-
-movements.patch(`${ID}/review`, requireAdmin, validate('param', schemas.idParam), validate('json', schemas.review), async (c) => {
-  const { id } = c.req.valid('param')
-  return c.json(await c.get('services').movements.review(c.get('user'), id, c.req.valid('json')))
+// An admin adds an entry for any employee (an outing that never went through the app).
+movements.post('/entry', requireAdmin, validate('json', schemas.manualEntry), async (c) => {
+  const movement = await c.get('services').movements.addEntry(c.get('user'), c.req.valid('json'))
+  return c.json(movement, 201)
 })
 
 movements.patch(ID, requireAdmin, validate('param', schemas.idParam), validate('json', schemas.correction), async (c) => {

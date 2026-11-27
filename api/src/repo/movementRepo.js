@@ -7,7 +7,7 @@ const MINUTES = '((unixepoch(m.time_in) - unixepoch(m.time_out)) / 60)'
 const columns = (limitParam) => `
   m.id, m.staff_id, s.name AS staff_name, s.email AS staff_email,
   m.time_out, m.purpose, m.place, m.permission_by, p.name AS permission_by_name,
-  m.time_in, m.review, m.reviewed_at, m.remarks, m.created_at, m.updated_at,
+  m.time_in, m.remarks, m.created_at, m.updated_at,
   m.voided_at, m.void_reason, m.category, m.category_other, m.expected_return_at,
   (SELECT r.created_at FROM permission_requests r WHERE r.movement_id = m.id) AS requested_at,
   CASE WHEN m.time_in IS NULL THEN NULL ELSE ${MINUTES} END AS minutes_away,
@@ -20,7 +20,7 @@ const FROM = `FROM movements m
   JOIN staff p ON p.id = m.permission_by`
 
 const UPDATABLE = [
-  'time_out', 'time_in', 'purpose', 'place', 'permission_by', 'remarks', 'review', 'reviewed_at', 'updated_at',
+  'time_out', 'time_in', 'purpose', 'place', 'permission_by', 'remarks', 'updated_at',
   'voided_at', 'voided_by', 'void_reason'
 ]
 
@@ -60,11 +60,16 @@ export function createMovementRepo(db, auditRepo) {
       return db.prepare(sql).bind(...p.values).first()
     },
 
-    async create({ staffId, timeOut, purpose, place, permissionBy, category = null, categoryOther = null, expectedReturnAt = null }, limitMin) {
+    // timeIn and remarks are only given when an admin adds a past entry by hand.
+    async create({
+      staffId, timeOut, purpose, place, permissionBy,
+      category = null, categoryOther = null, expectedReturnAt = null, timeIn = null, remarks = null
+    }, limitMin) {
       const row = await runUnique(() =>
-        db.prepare(`INSERT INTO movements (staff_id, time_out, purpose, place, permission_by, category, category_other, expected_return_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id`)
-          .bind(staffId, timeOut, purpose, place, permissionBy, category, categoryOther, expectedReturnAt)
+        db.prepare(`INSERT INTO movements
+                      (staff_id, time_out, purpose, place, permission_by, category, category_other, expected_return_at, time_in, remarks)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id`)
+          .bind(staffId, timeOut, purpose, place, permissionBy, category, categoryOther, expectedReturnAt, timeIn, remarks)
           .first()
       )
       return repo.findById(row.id, limitMin)
@@ -117,14 +122,10 @@ export function createMovementRepo(db, auditRepo) {
 
     async updateDetailsWhileOpen(id, { purpose, place }, updatedAt) {
       const result = await db.prepare(`UPDATE movements SET purpose = ?1, place = ?2, updated_at = ?3
-                                       WHERE id = ?4 AND time_in IS NULL AND review = 'pending'`)
+                                       WHERE id = ?4 AND time_in IS NULL`)
         .bind(purpose, place, updatedAt, id)
         .run()
       return result.meta.changes
-    },
-
-    async update(id, fields) {
-      await runUnique(() => updateStatement(id, fields).run())
     },
 
     async updateMany(changes) {
@@ -133,6 +134,10 @@ export function createMovementRepo(db, auditRepo) {
     },
 
     // The change and its audit rows succeed or fail together.
+    async addAudit(row) {
+      await auditRepo.insertStatement(row).run()
+    },
+
     async updateWithAudit(id, fields, auditRows) {
       await runUnique(() => db.batch([
         updateStatement(id, fields),
@@ -170,6 +175,8 @@ export function createMovementRepo(db, auditRepo) {
 
     // Register-style search. Sl. No. is numbered over the date range before the other filters apply.
     // Voided entries are left out of the numbering; `voided` lists only them instead.
+    // `missing` lists entries with no Time In that are no longer simply out: closed at end of
+    // day or left open from an earlier day. They wait for an admin's correction.
     async search(filters, { limitMin, limit, offset, todayStart, closedRemark }) {
       const p = paramList()
       const cols = columns(p.add(limitMin))
@@ -180,10 +187,9 @@ export function createMovementRepo(db, auditRepo) {
 
       const conditions = []
       if (filters.staffId) conditions.push(`staff_id = ${p.add(filters.staffId)}`)
-      if (filters.review) conditions.push(`review = ${p.add(filters.review)}`)
       if (filters.withinLimit) conditions.push(`within_limit = ${p.add(filters.withinLimit)}`)
-      if (filters.queue) {
-        conditions.push(`review = 'pending' AND NOT ${currentlyOutSql(p, '', { todayStart, closedRemark })}`)
+      if (filters.missing) {
+        conditions.push(`time_in IS NULL AND NOT ${currentlyOutSql(p, '', { todayStart, closedRemark })}`)
       }
 
       const cte = `WITH reg AS (
@@ -215,7 +221,6 @@ export function createMovementRepo(db, auditRepo) {
           COUNT(m.id) AS outings,
           COALESCE(SUM(CASE WHEN m.time_in IS NOT NULL THEN ${MINUTES} END), 0) AS total_minutes,
           COALESCE(SUM(CASE WHEN m.time_in IS NOT NULL AND ${MINUTES} > ?1 THEN 1 ELSE 0 END), 0) AS over_limit,
-          COALESCE(SUM(CASE WHEN m.review = 'flagged' THEN 1 ELSE 0 END), 0) AS flagged,
           COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.time_in IS NULL THEN 1 ELSE 0 END), 0) AS no_time_in
         FROM staff s
         LEFT JOIN movements m ON m.staff_id = s.id AND m.time_out >= ?2 AND m.time_out < ?3 AND m.voided_at IS NULL
@@ -228,7 +233,6 @@ export function createMovementRepo(db, auditRepo) {
       const p = paramList()
       const outNow = currentlyOutSql(p, '', { todayStart, closedRemark })
       const sql = `SELECT
-        (SELECT COUNT(*) FROM movements WHERE review = 'pending' AND voided_at IS NULL AND NOT ${outNow}) AS pending_review,
         (SELECT COUNT(*) FROM movements WHERE ${outNow}) AS out_now,
         (SELECT COUNT(*) FROM movements WHERE ${outNow}
            AND (unixepoch(${p.add(now)}) - unixepoch(time_out)) / 60 > ${p.add(overdueAfterMin)}) AS overdue_now,

@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { useMyMovements } from '../../api/hooks.js'
-import { LimitBadge, ReviewBadge } from '../../components/Badge.jsx'
+import { useEffect, useState } from 'react'
+import { useMe, useMyMovements } from '../../api/hooks.js'
+import { useStored } from '../../lib/storage.js'
+import { Badge, LimitBadge } from '../../components/Badge.jsx'
 import { EmptyState, ErrorMessage, Loading, PageHeader } from '../../components/Feedback.jsx'
 import { Pagination } from '../../components/Pagination.jsx'
 import { minutesLabel, purposeAndPlace } from '../../lib/format.js'
@@ -8,10 +9,10 @@ import { formatDate, formatTime } from '../../lib/time.js'
 
 function HistoryItem({ movement }) {
   return (
-    <li className="card p-4">
+    <li className={`card p-4 ${movement.voided ? 'opacity-70' : ''}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold">{formatDate(movement.timeOut)}</span>
-        <ReviewBadge review={movement.review} />
+        {movement.voided && <Badge title={movement.voidReason}>Cancelled</Badge>}
       </div>
       <p className="mt-1 text-sm text-slate-700">{purposeAndPlace(movement)}</p>
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
@@ -28,6 +29,14 @@ function HistoryItem({ movement }) {
 export default function History() {
   const [page, setPage] = useState(1)
   const { data, isPending, error } = useMyMovements(page)
+  const { data: me } = useMe()
+  const [, setSeenChange] = useStored('history.seenChange')
+  const latestChange = me.lastStatusChangeAt
+
+  // Opening history clears the "updated" dot on the tab.
+  useEffect(() => {
+    if (latestChange) setSeenChange(latestChange)
+  }, [latestChange, setSeenChange])
 
   return (
     <div className="mx-auto max-w-2xl">

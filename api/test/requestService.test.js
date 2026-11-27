@@ -4,7 +4,7 @@ import { createMovementRepo } from '../src/repo/movementRepo.js'
 import { createRequestRepo } from '../src/repo/requestRepo.js'
 import { createStaffRepo } from '../src/repo/staffRepo.js'
 import { createMovementService } from '../src/services/movementService.js'
-import { createRequestService, homeState } from '../src/services/requestService.js'
+import { createRequestService, homeState, REASON_ACTUAL_TIME_OUT } from '../src/services/requestService.js'
 import { asha, boss, fakeAdmins, fakeClock, fakeSettings, ravi } from './fakes.js'
 import { schemas } from '../src/lib/validate.js'
 import { createTestD1 } from './sqliteD1.js'
@@ -70,6 +70,30 @@ describe('approving', () => {
     expect(await requests.listPending()).toEqual([])
   })
 
+  it('takes the actual Time Out when approved late, counts the expected return from it, and audits it', async () => {
+    const r = await ask(asha, { expectedMinutes: 30 })
+    clock.advanceMinutes(40)
+    const approved = await requests.approve(boss, r.id, { timeOut: '2026-11-02T04:05:00Z' })
+    expect(approved).toMatchObject({ decidedAt: '2026-11-02T04:40:00Z' })
+    expect(await movements.openFor(asha)).toMatchObject({ timeOut: '2026-11-02T04:05:00Z', expectedReturnAt: '2026-11-02T04:35:00Z' })
+    expect(await movements.audit(approved.movementId)).toEqual([expect.objectContaining({
+      field: 'time_out', oldValue: '2026-11-02T04:40:00Z', newValue: '2026-11-02T04:05:00Z', reason: REASON_ACTUAL_TIME_OUT, changedBy: 'Boss'
+    })])
+  })
+
+  it('refuses a Time Out in the future or before the request, leaving it pending', async () => {
+    const r = await ask()
+    clock.advanceMinutes(5)
+    await expect(requests.approve(boss, r.id, { timeOut: '2026-11-02T04:06:00Z' })).rejects.toMatchObject({ code: 'FUTURE_TIME' })
+    await expect(requests.approve(boss, r.id, { timeOut: '2026-11-02T03:59:00Z' })).rejects.toMatchObject({ code: 'INVALID_TIME_ORDER' })
+    expect(await requests.listPending()).toHaveLength(1)
+  })
+
+  it('adds no audit row when approved at the current time', async () => {
+    const { movementId } = await requests.approve(boss, (await ask()).id)
+    expect(await movements.audit(movementId)).toEqual([])
+  })
+
   it('lets only one admin win', async () => {
     const r = await ask()
     await requests.approve(boss, r.id)
@@ -114,6 +138,17 @@ describe('rejecting and withdrawing', () => {
   })
 })
 
+describe('the Missing Time In filter', () => {
+  it('lists an entry left open from an earlier day, but not someone simply out today', async () => {
+    const earlier = await requests.approve(boss, (await ask()).id)
+    expect((await movements.search({ show: 'missing', page: 1 })).total).toBe(0)
+    clock.advanceMinutes(24 * 60)
+    await requests.approve(boss, (await ask(ravi)).id)
+    const { items } = await movements.search({ show: 'missing', page: 1 })
+    expect(items).toEqual([expect.objectContaining({ id: earlier.movementId, staffName: 'Asha' })])
+  })
+})
+
 describe('voided entries leave the register', () => {
   it('drops a voided entry from counts, search and Sl. No., and frees the open slot', async () => {
     const r = await ask()
@@ -123,7 +158,7 @@ describe('voided entries leave the register', () => {
     await movements.void(asha, movementId, {})
     expect((await movements.counts()).outNow).toBe(0)
     expect((await movements.search({ page: 1 })).total).toBe(0)
-    expect((await movements.search({ review: 'voided', page: 1 })).items).toEqual([expect.objectContaining({ id: movementId, voided: true })])
+    expect((await movements.search({ show: 'voided', page: 1 })).items).toEqual([expect.objectContaining({ id: movementId, voided: true })])
     await expect(ask()).resolves.toMatchObject({ status: 'pending' })
   })
 

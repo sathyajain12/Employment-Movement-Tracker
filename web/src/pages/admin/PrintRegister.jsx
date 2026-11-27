@@ -3,6 +3,7 @@ import { useRegister } from '../../api/hooks.js'
 import { EmptyState, ErrorMessage, Loading } from '../../components/Feedback.jsx'
 import { formatDateTime, formatDay } from '../../lib/time.js'
 
+const INSTITUTION_NAME = import.meta.env.VITE_INSTITUTION_NAME
 const OFFICE_NAME = import.meta.env.VITE_OFFICE_NAME || 'Office'
 const RIGHT_ALIGNED = new Set([0, 7])
 const CENTERED = new Set([8])
@@ -24,7 +25,8 @@ export default function PrintRegister() {
       </div>
 
       <header className="mb-3 text-center">
-        <p className="text-base font-semibold">{OFFICE_NAME} — Staff Movement Register</p>
+        {INSTITUTION_NAME && <p className="text-base font-semibold">{INSTITUTION_NAME}</p>}
+        <p className="text-sm font-semibold">{OFFICE_NAME} — Staff Movement Register</p>
         {from && to && <p className="text-sm">Period: {formatDay(from)} to {formatDay(to)}</p>}
       </header>
 

@@ -22,6 +22,18 @@ const addMovement = async (timeOut, timeIn) => {
   return m.id
 }
 
+describe('entries added by an admin', () => {
+  it('can store a completed past outing while the person has an open entry', async () => {
+    await addMovement('2026-10-31T05:00:00Z')
+    const past = await repo.create({
+      staffId: 2, timeOut: '2026-10-30T04:00:00Z', timeIn: '2026-10-30T04:30:00Z', purpose: 'Post', place: null, permissionBy: 1, remarks: 'Added late'
+    }, 60)
+    expect(past).toMatchObject({ minutes_away: 30, within_limit: 'Y', remarks: 'Added late' })
+    await repo.addAudit({ movementId: past.id, field: 'created', oldValue: null, newValue: 'Added by admin', reason: null, changedBy: 1, changedAt: '2026-10-31T06:00:00Z' })
+    expect(db.sqlite.prepare('SELECT field FROM movement_audit').all()).toEqual([{ field: 'created' }])
+  })
+})
+
 describe('derived columns in SQL', () => {
   it.each([
     ['2026-10-31T05:59:00Z', 59, 'Y'],

@@ -131,9 +131,10 @@ export default function Staff() {
         <EmptyState title="No staff yet">Add the first staff member above.</EmptyState>
       ) : (
         <ul className="space-y-3">
-          {data.items.map((person) => person.id === editingId
-            ? <EditRow key={person.id} person={person} onDone={() => setEditingId(null)} />
-            : <PersonRow key={person.id} person={person} onEdit={() => setEditingId(person.id)} />)}
+          {/* Admins who haven't signed in yet have no id, so rows are keyed by email. */}
+          {data.items.map((person) => person.id !== null && person.id === editingId
+            ? <EditRow key={person.email} person={person} onDone={() => setEditingId(null)} />
+            : <PersonRow key={person.email} person={person} onEdit={() => setEditingId(person.id)} />)}
         </ul>
       )}
     </div>

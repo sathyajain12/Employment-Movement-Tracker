@@ -25,9 +25,9 @@ requests.get('/pending', requireAdmin, async (c) => {
   return c.json({ items: await c.get('services').requests.listPending() })
 })
 
-requests.post(`${ID}/approve`, requireAdmin, validate('param', schemas.idParam), async (c) => {
+requests.post(`${ID}/approve`, requireAdmin, validate('param', schemas.idParam), validate('json', schemas.approveRequest), async (c) => {
   const { id } = c.req.valid('param')
-  return c.json(await c.get('services').requests.approve(c.get('user'), id))
+  return c.json(await c.get('services').requests.approve(c.get('user'), id, c.req.valid('json')))
 })
 
 requests.post(`${ID}/reject`, requireAdmin, validate('param', schemas.idParam), validate('json', schemas.rejectRequest), async (c) => {

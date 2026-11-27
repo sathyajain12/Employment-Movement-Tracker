@@ -32,11 +32,15 @@
   },
 
   // Non-secret production values. Local dev overrides these from .dev.vars.
-  // Secrets (JWT_SECRET, GOOGLE_CLIENT_SECRET, ADMIN_EMAILS) are set with `wrangler secret put`.
+  // Secrets (JWT_SECRET, GOOGLE_CLIENT_SECRET, ADMIN_EMAILS, VAPID_PRIVATE_KEY) are set with `wrangler secret put`.
   "vars": {
     "APP_URL": "https://movement-register.coeoffice.workers.dev",
     "GOOGLE_CLIENT_ID": "378803562974-9h25vtdt4stjaitg66fnulbpn5g00291.apps.googleusercontent.com",
-    "ALLOWED_DOMAIN": "sssihl.edu.in"
+    "ALLOWED_DOMAIN": "",
+    // Push notifications: the public half of the VAPID pair (the private half is the
+    // VAPID_PRIVATE_KEY secret), and who push services can contact about this sender.
+    "VAPID_PUBLIC_KEY": "BDbn0Q3OKR7E0D_qhYeVHCo6bMVuHcVFhrkQ3QOFGSZISpSpUnl2csEOfL_XSFW6Lr4GsuE_3Re7W9o2nK0RYSc",
+    "VAPID_SUBJECT": "mailto:coeoffice@sssihl.edu.in"
   },
 
   "observability": {

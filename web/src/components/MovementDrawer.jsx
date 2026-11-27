@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { useAdmins, useAudit, useCorrect } from '../api/hooks.js'
+import { useAdmins, useAudit, useCancelMovement, useCorrect } from '../api/hooks.js'
 import { AUDIT_FIELD_LABELS, minutesLabel } from '../lib/format.js'
 import { formatDate, formatDateTime, formatTime, fromIstInput, toIstInput } from '../lib/time.js'
-import { Badge, LimitBadge, ReviewBadge } from './Badge.jsx'
+import { Badge, LimitBadge } from './Badge.jsx'
 import { EmptyState, ErrorMessage, Skeleton } from './Feedback.jsx'
-import { ReviewControls } from './ReviewControls.jsx'
 
 function auditValue(field, value) {
   if (value === null || value === '') return '—'
@@ -26,7 +25,7 @@ function AuditHistory({ movementId }) {
             {' → '}
             <span className="font-medium">{auditValue(entry.field, entry.newValue)}</span>
           </p>
-          <p className="mt-1 text-slate-600">Reason: {entry.reason}</p>
+          {entry.reason && <p className="mt-1 text-slate-600">Reason: {entry.reason}</p>}
           <p className="mt-1 text-xs text-slate-500">{entry.changedBy} · {formatDateTime(entry.changedAt)}</p>
         </li>
       ))}
@@ -47,11 +46,16 @@ function CorrectionForm({ movement, onSaved }) {
   }
   const [form, setForm] = useState(initial)
   const [reason, setReason] = useState('')
-  const set = (field) => (e) => setForm({ ...form, [field]: e.target.value })
+  const [problem, setProblem] = useState(null)
+  const set = (field) => (e) => {
+    setProblem(null)
+    setForm({ ...form, [field]: e.target.value })
+  }
 
-  // Send only what changed so untouched timestamps keep their seconds.
+  // Send only what changed so untouched timestamps keep their seconds. A date field reads as
+  // empty while it is cleared or part-typed, so it only counts once it holds a full value.
   const changes = {}
-  if (form.timeOut !== initial.timeOut) changes.timeOut = fromIstInput(form.timeOut)
+  if (form.timeOut && form.timeOut !== initial.timeOut) changes.timeOut = fromIstInput(form.timeOut)
   if (form.timeIn !== initial.timeIn && form.timeIn) changes.timeIn = fromIstInput(form.timeIn)
   if (form.purpose !== initial.purpose) changes.purpose = form.purpose
   if (form.place !== initial.place) changes.place = form.place
@@ -62,13 +66,16 @@ function CorrectionForm({ movement, onSaved }) {
   const approverOptions = admins.data?.items ?? []
   const currentMissing = !approverOptions.some((a) => String(a.id) === initial.permissionBy)
 
+  // The button stays clickable, so it can say what is still needed instead of just being grey.
   const submit = (e) => {
     e.preventDefault()
-    correct.mutate({ id: movement.id, ...changes, reason }, { onSuccess: onSaved })
+    if (!form.timeOut) return setProblem('Enter the full Time Out date and time.')
+    if (!hasChanges) return setProblem('Nothing has been changed yet. Change a field, then save.')
+    correct.mutate({ id: movement.id, ...changes, reason: reason || undefined }, { onSuccess: onSaved })
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3">
+    <form onSubmit={submit} noValidate className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label htmlFor="c-out" className="label">Time Out (IST)</label>
@@ -99,19 +106,58 @@ function CorrectionForm({ movement, onSaved }) {
         <textarea id="c-remarks" className="input" rows={2} maxLength={300} value={form.remarks} onChange={set('remarks')} />
       </div>
       <div>
-        <label htmlFor="c-reason" className="label">Reason for correction <span className="text-rose-700">*</span></label>
-        <input id="c-reason" className="input" required maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
+        <label htmlFor="c-reason" className="label">Reason for correction <span className="font-normal text-slate-600">(optional)</span></label>
+        <input id="c-reason" className="input" maxLength={300} value={reason}
+          onChange={(e) => { setProblem(null); setReason(e.target.value) }} />
       </div>
+      {problem && <p role="alert" className="text-sm font-medium text-rose-700">{problem}</p>}
       <ErrorMessage error={correct.error} />
-      <button type="submit" className="btn-primary" disabled={correct.isPending || !hasChanges || !reason.trim()}>
+      <button type="submit" className="btn-primary" disabled={correct.isPending}>
         {correct.isPending ? 'Saving…' : 'Save correction'}
       </button>
     </form>
   )
 }
 
-export function MovementDrawer({ movement, onClose }) {
+// Takes the entry out of the register; it stays findable under "Voided" with its audit trail.
+function VoidForm({ movement }) {
+  const voidEntry = useCancelMovement()
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+
+  if (!open) {
+    return <button type="button" className="btn-secondary text-rose-700" onClick={() => setOpen(true)}>Void entry…</button>
+  }
+
+  const submit = (e) => {
+    e.preventDefault()
+    voidEntry.mutate({ id: movement.id, reason })
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3">
+      <p className="text-sm text-slate-600">
+        Use this for an entry that should not be in the register at all (for example a duplicate, or a Time Out recorded by mistake).
+      </p>
+      <div>
+        <label htmlFor="v-reason" className="label">Reason <span className="text-rose-700">*</span></label>
+        <input id="v-reason" className="input" required maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
+      </div>
+      <ErrorMessage error={voidEntry.error} />
+      <div className="flex gap-2">
+        <button type="submit" className="btn-danger" disabled={voidEntry.isPending || !reason.trim()}>
+          {voidEntry.isPending ? 'Voiding…' : 'Void entry'}
+        </button>
+        <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </form>
+  )
+}
+
+// startEditing (the Register's Edit button) opens at the correction form, cursor on Time In.
+export function MovementDrawer({ movement, onClose, startEditing = false }) {
   const dialogRef = useRef(null)
+  const correctRef = useRef(null)
   const [saved, setSaved] = useState(false)
 
   // No cleanup: unmounting removes the dialog from the DOM, which closes it. Calling close()
@@ -119,7 +165,11 @@ export function MovementDrawer({ movement, onClose }) {
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog.open) dialog.showModal()
-  }, [])
+    if (startEditing) {
+      correctRef.current?.scrollIntoView({ block: 'start' })
+      correctRef.current?.querySelector('#c-in')?.focus({ preventScroll: true })
+    }
+  }, [startEditing])
 
   return (
     <dialog
@@ -141,10 +191,15 @@ export function MovementDrawer({ movement, onClose }) {
       <div className="space-y-6 px-5 py-5">
         <section aria-label="Entry details">
           <div className="mb-3 flex flex-wrap gap-2">
-            <ReviewBadge review={movement.review} />
+            {movement.voided && <Badge tone="red">Voided</Badge>}
             <LimitBadge withinLimit={movement.withinLimit} />
             {movement.closedAtEndOfDay && <Badge tone="amber">Open at close</Badge>}
           </div>
+          {movement.voided && (
+            <p className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-900">
+              Voided {formatDateTime(movement.voidedAt)}: {movement.voidReason}. It is not part of the register.
+            </p>
+          )}
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
             <dt className="text-slate-500">Time Out</dt><dd>{formatTime(movement.timeOut)}</dd>
             <dt className="text-slate-500">Time In</dt><dd>{movement.timeIn ? formatDateTime(movement.timeIn) : '—'}</dd>
@@ -156,21 +211,26 @@ export function MovementDrawer({ movement, onClose }) {
           </dl>
         </section>
 
-        <section aria-labelledby="review-heading">
-          <h3 id="review-heading" className="mb-2 font-semibold">Review</h3>
-          <ReviewControls movement={movement} />
-        </section>
+        {!movement.voided && (
+          <>
+            {/* scroll-mt keeps the heading clear of the panel's sticky title bar. */}
+            <section ref={correctRef} aria-labelledby="correct-heading" className="scroll-mt-24">
+              <h3 id="correct-heading" className="mb-2 font-semibold">Correct entry</h3>
+              {saved && (
+                <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                  Correction saved.
+                </p>
+              )}
+              {/* Remount after each save so the form starts from the corrected values. */}
+              <CorrectionForm key={movement.updatedAt ?? movement.id} movement={movement} onSaved={() => setSaved(true)} />
+            </section>
 
-        <section aria-labelledby="correct-heading">
-          <h3 id="correct-heading" className="mb-2 font-semibold">Correct entry</h3>
-          {saved && (
-            <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-              Correction saved. The entry is back in the review queue.
-            </p>
-          )}
-          {/* Remount after each save so the form starts from the corrected values. */}
-          <CorrectionForm key={movement.updatedAt ?? movement.id} movement={movement} onSaved={() => setSaved(true)} />
-        </section>
+            <section aria-labelledby="void-heading">
+              <h3 id="void-heading" className="mb-2 font-semibold">Remove from register</h3>
+              <VoidForm movement={movement} />
+            </section>
+          </>
+        )}
 
         <section aria-labelledby="audit-heading">
           <h3 id="audit-heading" className="mb-2 font-semibold">Change history</h3>

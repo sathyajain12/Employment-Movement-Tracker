@@ -137,8 +137,25 @@ async function startSession(c, identity, portal) {
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true, secure: isHttps(c), sameSite: 'Lax', path: '/', maxAge: SESSION_SECONDS
   })
-  return c.redirect(`${c.env.APP_URL}/`)
+  // A small phone-width page that then opens the app, rather than a plain redirect: coming
+  // straight back from Google, the installed Android app can keep Google's zoomed-out view
+  // until a refresh. Loading the app from our own page gives it a fresh start.
+  return c.html(signedInPage(`${c.env.APP_URL}/`))
 }
+
+const signedInPage = (target) => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#004071">
+<title>Signing in…</title>
+<script>location.replace(${JSON.stringify(target)})</script>
+</head>
+<body style="font-family:system-ui,sans-serif;color:#334155;display:grid;place-items:center;min-height:100vh;margin:0">
+<p>Signing in… <a href="${target}">Continue</a></p>
+</body>
+</html>`
 
 auth.post('/logout', (c) => {
   deleteCookie(c, SESSION_COOKIE, { path: '/', secure: isHttps(c) })

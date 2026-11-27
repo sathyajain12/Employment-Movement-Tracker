@@ -7,7 +7,6 @@ const COLUMNS = [
   ['outings', 'Outings'],
   ['totalMinutes', 'Total minutes'],
   ['overLimit', 'Over limit'],
-  ['flagged', 'Flagged'],
   ['noTimeIn', 'No Time In']
 ]
 

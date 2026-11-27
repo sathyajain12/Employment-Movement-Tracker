@@ -16,7 +16,7 @@ export function LiveMinutes({ since, limit, size = 'sm' }) {
   const big = size === 'lg'
 
   return (
-    <span className={`font-semibold tabular-nums ${TONE_CLASSES[tone]} ${big ? 'text-5xl' : 'text-base'}`}>
+    <span className={`font-semibold tabular-nums transition-colors duration-300 ${TONE_CLASSES[tone]} ${big ? 'text-5xl' : 'text-base'}`}>
       {minutes}
       <span className={big ? 'ml-1 text-xl font-medium' : 'ml-0.5 text-sm font-medium'}> min</span>
       {tone === 'red' && <span className="sr-only"> (over the {limit}-minute limit)</span>}

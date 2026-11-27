@@ -1,6 +1,6 @@
 export function Skeleton({ lines = 3, className = '' }) {
   return (
-    <div className={`animate-pulse space-y-3 ${className}`} aria-hidden="true">
+    <div className={`space-y-3 ${className}`} aria-hidden="true">
       {Array.from({ length: lines }, (_, i) => (
         <div key={i} className="h-4 rounded bg-slate-200" style={{ width: `${90 - i * 12}%` }} />
       ))}

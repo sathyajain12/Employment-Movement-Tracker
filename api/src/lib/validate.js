@@ -38,7 +38,6 @@ const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM.')
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM (24-hour).')
 const timestamp = z.iso.datetime({ offset: true, error: 'Use an ISO 8601 date-time.' }).transform(toIso)
 const email = z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address.').max(254))
-const reviewDecision = z.enum(['confirmed', 'flagged'])
 const page = z.coerce.number().int().min(1).max(10000).default(1)
 
 export const CATEGORIES = ['Bank', 'Medical', 'Personal', 'Other']
@@ -73,6 +72,17 @@ export const schemas = {
     ...expectedReturn
   }).refine(otherIsSpecified, OTHER_REQUIRED),
 
+  // What the browser's pushManager.subscribe() returns (as JSON).
+  pushSubscription: z.object({
+    endpoint: z.url({ protocol: /^https$/, error: 'Invalid push endpoint.' }).max(1000),
+    keys: z.object({
+      p256dh: z.string().min(1).max(200),
+      auth: z.string().min(1).max(100)
+    })
+  }),
+
+  pushEndpoint: z.object({ endpoint: z.string().max(1000) }),
+
   permissionRequest: z.object({
     purpose: requiredText('Purpose', 100),
     place: clearableText('Place', 120),
@@ -81,6 +91,10 @@ export const schemas = {
   })
     .refine(otherIsSpecified, OTHER_REQUIRED)
     .refine(hasExpectedReturn, { message: 'Choose when you expect to be back.', path: ['expectedReturnAt'] }),
+
+  // Optional: the actual time, when the admin records it late.
+  approveRequest: z.object({ timeOut: timestamp.optional() }),
+  adminReturn: z.object({ timeIn: timestamp.optional() }),
 
   rejectRequest: z.object({
     note: clearableText('Note', 300)
@@ -95,14 +109,16 @@ export const schemas = {
     place: clearableText('Place', 120)
   }),
 
-  review: z.object({
-    review: reviewDecision,
-    remark: clearableText('Remark', 300)
-  }),
-
-  bulkReview: z.object({
-    ids: z.array(id).min(1, 'Select at least one entry.').max(200),
-    review: reviewDecision
+  // An entry added by an admin for an employee.
+  manualEntry: z.object({
+    staffId: id,
+    timeOut: timestamp,
+    timeIn: timestamp.optional(),
+    purpose: requiredText('Purpose', 200),
+    place: clearableText('Place', 120),
+    permissionBy: id,
+    remarks: clearableText('Remarks', 300),
+    reason: clearableText('Reason', 300)
   }),
 
   correction: z.object({
@@ -112,16 +128,15 @@ export const schemas = {
     place: clearableText('Place', 120),
     permissionBy: id.optional(),
     remarks: clearableText('Remarks', 300),
-    reason: requiredText('Reason', 300)
+    reason: clearableText('Reason', 300)
   }),
 
   movementsQuery: z.object({
     from: day.optional(),
     to: day.optional(),
     staffId: id.optional(),
-    review: z.enum(['pending', 'confirmed', 'flagged', 'voided']).optional(),
+    show: z.enum(['missing', 'voided']).optional(),
     withinLimit: z.enum(['Y', 'N']).optional(),
-    queue: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
     page
   })
     .refine(rangeOk, '"from" must not be after "to".')

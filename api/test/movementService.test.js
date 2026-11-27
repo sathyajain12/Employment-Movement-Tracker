@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { schemas } from '../src/lib/validate.js'
 import {
-  CANCEL_WINDOW_MIN, REASON_ADMIN_RETURN, REASON_SELF_CANCEL, REMARK_EXCEEDED, REMARK_NOT_RECORDED
+  ADDED_BY_ADMIN, CANCEL_WINDOW_MIN, REASON_ACTUAL_TIME_IN, REASON_ADMIN_RETURN, REASON_SELF_CANCEL, REMARK_EXCEEDED, REMARK_NOT_RECORDED
 } from '../src/services/movementService.js'
 import { asha, boss, ravi, setup } from './fakes.js'
 
@@ -157,12 +158,11 @@ describe('editing details', () => {
 })
 
 describe('admin corrections', () => {
-  it('writes one audit row per changed field and resets review to pending', async () => {
+  it('writes one audit row per changed field', async () => {
     const { service, movementRepo, clock } = setup({ now: '2026-10-31T05:00:00Z' })
     const m = await stepOut(service)
     clock.advanceMinutes(70)
     await service.recordReturn(asha, m.id)
-    await service.review(boss, m.id, { review: 'confirmed' })
 
     const corrected = await service.correct(boss, m.id, {
       timeIn: '2026-10-31T05:45:00Z',
@@ -179,7 +179,18 @@ describe('admin corrections', () => {
       reason: 'Staff forgot to tap I am back',
       changedBy: boss.id
     })
-    expect(corrected).toMatchObject({ review: 'pending', reviewedAt: null, minutesAway: 45, withinLimit: 'Y' })
+    expect(corrected).toMatchObject({ minutesAway: 45, withinLimit: 'Y' })
+  })
+
+  it('saves a correction without a reason', async () => {
+    const { service, movementRepo, clock } = setup({ now: '2026-10-31T05:00:00Z' })
+    const m = await stepOut(service)
+    clock.advanceMinutes(30)
+    await service.recordReturn(asha, m.id)
+    const parsed = schemas.correction.parse({ timeIn: '2026-10-31T05:20:00Z' })
+    await expect(service.correct(boss, m.id, parsed)).resolves.toMatchObject({ minutesAway: 20 })
+    expect(movementRepo.audit[0]).toMatchObject({ field: 'time_in', reason: null })
+    expect(schemas.correction.parse({ timeIn: '2026-10-31T05:20:00Z', reason: '   ' }).reason).toBeNull()
   })
 
   it('records approver changes by name', async () => {
@@ -199,34 +210,36 @@ describe('admin corrections', () => {
   })
 })
 
-describe('review', () => {
-  it('appends the review remark without overwriting existing remarks', async () => {
-    const { service, movementRepo, clock } = setup()
-    const m = await stepOut(service)
-    movementRepo.rows[0].remarks = 'Went with family'
-    clock.advanceMinutes(80)
-    await service.recordReturn(asha, m.id)
-    const reviewed = await service.review(boss, m.id, { review: 'flagged', remark: 'Too long' })
-    expect(reviewed.remarks).toBe('Went with family; Too long')
-    expect(reviewed.review).toBe('flagged')
-    expect(reviewed.reviewedAt).not.toBeNull()
+describe('admin adds an entry', () => {
+  const entry = (extra = {}) => ({
+    staffId: asha.id, timeOut: '2026-10-31T03:30:00Z', timeIn: '2026-10-31T04:10:00Z',
+    purpose: 'Bank', place: 'SBI', permissionBy: boss.id, ...extra
   })
 
-  it('refuses to confirm an entry without Time In', async () => {
-    const { service } = setup()
-    const m = await stepOut(service)
-    await expect(service.review(boss, m.id, { review: 'confirmed' })).rejects.toMatchObject({ code: 'NO_TIME_IN' })
+  it('records a past outing with both times, and audits who added it', async () => {
+    const { service, movementRepo } = setup({ now: '2026-10-31T06:00:00Z' })
+    const m = await service.addEntry(boss, entry({ reason: 'Not entered in the app' }))
+    expect(m).toMatchObject({ staffName: 'Asha', minutesAway: 40, withinLimit: 'Y', permissionByName: 'Boss' })
+    expect(movementRepo.audit).toEqual([expect.objectContaining({
+      movementId: m.id, field: 'created', newValue: ADDED_BY_ADMIN, reason: 'Not entered in the app', changedBy: boss.id
+    })])
   })
 
-  it('bulk-confirms several entries', async () => {
-    const { service, movementRepo, clock } = setup()
-    const a = await stepOut(service, asha)
-    const r = await stepOut(service, ravi)
-    clock.advanceMinutes(10)
-    await service.recordReturn(asha, a.id)
-    await service.recordReturn(ravi, r.id)
-    await expect(service.bulkReview(boss, [a.id, r.id], 'confirmed')).resolves.toEqual({ updated: 2 })
-    expect(movementRepo.rows.every((row) => row.review === 'confirmed')).toBe(true)
+  it('records someone still out (no Time In), but not twice', async () => {
+    const { service } = setup({ now: '2026-10-31T06:00:00Z' })
+    await expect(service.addEntry(boss, entry({ timeIn: undefined }))).resolves.toMatchObject({ timeIn: null })
+    await expect(service.addEntry(boss, entry({ timeIn: undefined }))).rejects.toMatchObject({ status: 409, code: 'ALREADY_OUT' })
+    // A completed past outing can still be added while they are out.
+    await expect(service.addEntry(boss, entry())).resolves.toMatchObject({ minutesAway: 40 })
+  })
+
+  it('refuses future times, a Time In not after Time Out, an inactive person or a non-admin approver', async () => {
+    const { service, staffRepo } = setup({ now: '2026-10-31T06:00:00Z' })
+    await expect(service.addEntry(boss, entry({ timeIn: '2026-10-31T07:00:00Z' }))).rejects.toMatchObject({ code: 'FUTURE_TIME' })
+    await expect(service.addEntry(boss, entry({ timeIn: '2026-10-31T03:30:00Z' }))).rejects.toMatchObject({ code: 'INVALID_TIME_ORDER' })
+    await expect(service.addEntry(boss, entry({ permissionBy: ravi.id }))).rejects.toMatchObject({ code: 'INVALID_APPROVER' })
+    staffRepo.rows.find((s) => s.id === asha.id).active = 0
+    await expect(service.addEntry(boss, entry())).rejects.toMatchObject({ code: 'INVALID_STAFF' })
   })
 })
 
@@ -298,7 +311,7 @@ describe('cancelling and voiding', () => {
     expect(movementRepo.audit).toEqual([expect.objectContaining({ field: 'voided', reason: 'Duplicate entry', changedBy: boss.id })])
     expect(notifications).toEqual([])
     await expect(service.void(boss, m.id, { reason: 'again' })).rejects.toMatchObject({ code: 'VOIDED' })
-    await expect(service.review(boss, m.id, { review: 'flagged' })).rejects.toMatchObject({ code: 'VOIDED' })
+    await expect(service.correct(boss, m.id, { purpose: 'Changed', reason: 'x' })).rejects.toMatchObject({ code: 'VOIDED' })
   })
 })
 
@@ -308,9 +321,36 @@ describe('admin marks someone returned', () => {
     const m = await stepOut(service)
     clock.advanceMinutes(40)
     const back = await service.adminReturn(boss, m.id)
-    expect(back).toMatchObject({ timeIn: '2026-10-31T05:40:00Z', minutesAway: 40, review: 'pending' })
+    expect(back).toMatchObject({ timeIn: '2026-10-31T05:40:00Z', minutesAway: 40 })
     expect(movementRepo.audit).toEqual([expect.objectContaining({ field: 'time_in', reason: REASON_ADMIN_RETURN, changedBy: boss.id })])
     await expect(service.adminReturn(boss, m.id)).rejects.toMatchObject({ code: 'ALREADY_RETURNED' })
+  })
+
+  it('accepts the actual time when marked late, and audits it as entered by hand', async () => {
+    const { service, movementRepo, clock } = setup({ now: '2026-10-31T05:00:00Z' })
+    const m = await stepOut(service)
+    clock.advanceMinutes(90)
+    const back = await service.adminReturn(boss, m.id, { timeIn: '2026-10-31T05:20:00Z' })
+    expect(back).toMatchObject({ timeIn: '2026-10-31T05:20:00Z', minutesAway: 20, withinLimit: 'Y' })
+    expect(movementRepo.audit).toEqual([expect.objectContaining({
+      field: 'time_in', newValue: '2026-10-31T05:20:00Z', reason: REASON_ACTUAL_TIME_IN, changedAt: '2026-10-31T06:30:00Z'
+    })])
+  })
+
+  it('refuses an actual time in the future or not after Time Out', async () => {
+    const { service, clock } = setup({ now: '2026-10-31T05:00:00Z' })
+    const m = await stepOut(service)
+    clock.advanceMinutes(30)
+    await expect(service.adminReturn(boss, m.id, { timeIn: '2026-10-31T05:31:00Z' })).rejects.toMatchObject({ code: 'FUTURE_TIME' })
+    await expect(service.adminReturn(boss, m.id, { timeIn: '2026-10-31T05:00:00Z' })).rejects.toMatchObject({ code: 'INVALID_TIME_ORDER' })
+  })
+
+  it('lets the actual time close an entry from an earlier day', async () => {
+    const { service, clock } = setup({ now: '2026-10-31T05:00:00Z' })
+    const m = await stepOut(service)
+    clock.set('2026-11-01T05:00:00Z')
+    await expect(service.adminReturn(boss, m.id)).rejects.toMatchObject({ code: 'CLOSED_AT_END_OF_DAY' })
+    await expect(service.adminReturn(boss, m.id, { timeIn: '2026-10-31T05:40:00Z' })).resolves.toMatchObject({ minutesAway: 40 })
   })
 
   it('refuses after the end-of-day close, so nobody guesses the time', async () => {

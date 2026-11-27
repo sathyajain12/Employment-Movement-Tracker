@@ -25,7 +25,7 @@ const devCors = cors({ origin: DEV_ORIGIN, credentials: true })
 app.use('/api/*', (c, next) => (c.env.APP_URL?.startsWith('https://') ? next() : devCors(c, next)))
 
 app.use('/api/*', async (c, next) => {
-  c.set('services', buildServices(c.env))
+  c.set('services', buildServices(c.env, c.executionCtx))
   await next()
 })
 

@@ -1,4 +1,4 @@
-import { Navigate, Outlet, useRouteError } from 'react-router'
+import { Navigate, Outlet, useLocation, useRouteError } from 'react-router'
 import { useMe } from './api/hooks.js'
 import { ErrorMessage, Skeleton } from './components/Feedback.jsx'
 
@@ -11,9 +11,10 @@ function FullPageLoading() {
   )
 }
 
-// Loads /api/me once; signed-out visitors go to /login.
+// Loads /api/me once; signed-out visitors go to /login, or /admin/login for admin pages.
 export function AuthGate() {
   const { data: me, isPending, error, refetch } = useMe()
+  const { pathname } = useLocation()
   if (isPending) return <FullPageLoading />
   if (error) {
     return (
@@ -23,8 +24,15 @@ export function AuthGate() {
       </div>
     )
   }
-  if (!me) return <Navigate to="/login" replace />
+  if (!me) return <Navigate to={pathname.startsWith('/admin') ? '/admin/login' : '/login'} replace />
   return <Outlet />
+}
+
+// Staff pages (Home, My history); admins work from the dashboard instead.
+export function StaffOnly({ children }) {
+  const { data: me } = useMe()
+  if (me?.isAdmin) return <Navigate to="/admin" replace />
+  return children
 }
 
 export function AdminOnly({ children }) {
